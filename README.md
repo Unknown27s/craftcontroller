@@ -1,6 +1,6 @@
 # CraftController — Android Prototype
 
-**Version: 0.7.1-prototype · build 9 · Android 8.0+**
+**Version: 0.8.0-prototype · build 10 · Android 8.0+**
 
 [Download prereleases](https://github.com/Unknown27s/craftcontroller/releases) ·
 [Website](https://unknown27s.github.io/craftcontroller/)
@@ -70,6 +70,15 @@ No accounts, hosted backend, or dependency on the original developer's services.
 - **Scan QR code** reads the documented Manager URI with an on-device camera;
   manual entry is available without camera permission. Review and Save endpoint
   stores a PC address/port, not a pairing session. Forget removes the saved target.
+  With Auto-connect on (set by scanning), the app starts the server itself, waits
+  for its socket to bind, and re-announces until the PC subscribes — no manual
+  start/send step after a scan.
+- Settings and PC setup work in portrait (stacked layout on narrow screens);
+  the controller remains landscape-first with a usable portrait layout.
+- Four extra programmable keys (E1–E4): each can send any DSU button in Hold,
+  Turbo (rapid-fire) or Toggle (lock) mode, and can be moved/resized/hidden in
+  Layout Studio. Four controller-shell finishes and round/square/hexagon
+  face-button shapes are selectable in Appearance.
 - Foreground only: transient focus loss clears input without dropping UDP;
   pause, default-network/address changes, or Stop stop UDP and clear input.
   Restart explicitly after returning from another app.
@@ -77,7 +86,7 @@ No accounts, hosted backend, or dependency on the original developer's services.
   live in Settings. Xbox-style offset sticks, colored ABXY and an eight-way
   sliding D-pad. Local control feedback works even while the server is offline.
 - Motion, DSU touchpad data, rumble, multiple profiles, layout import/export,
-  button remapping, and background streaming are **not implemented**.
+  main-button remapping/turbo, and background streaming are **not implemented**.
 
 No accounts, hosted services, analytics, copied app source, or proprietary assets.
 Project license remains undecided; no redistribution license is granted here.
@@ -111,11 +120,11 @@ Workflow: [Android APK and GitHub Release](https://github.com/Unknown27s/craftco
 - To publish: **Actions → Android APK and GitHub Release → Run workflow** on
   `main`, enable **publish**, and leave **run_checks** off for a package-only run.
 - Alternatively, push a tag matching the built version name, currently
-  `v0.7.1-prototype`. A mismatched tag fails instead of publishing the wrong version.
+  `v0.8.0-prototype`. A mismatched tag fails instead of publishing the wrong version.
 - Publishes a GitHub **prerelease** with a versioned APK, SHA-256 checksums and
   version metadata. Existing release assets are never overwritten automatically.
 - Before the next release, increase both `versionName` and `versionCode` in
-  `app/build.gradle.kts` (current: **0.7.1-prototype**, **9**).
+  `app/build.gradle.kts` (current: **0.8.0-prototype**, **10**).
 
 CI APKs use temporary debug signing keys. They may not update over the local APK
 or another CI run; uninstalling to resolve a signing conflict deletes saved app

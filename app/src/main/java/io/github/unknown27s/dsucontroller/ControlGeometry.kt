@@ -6,7 +6,10 @@ import kotlin.math.hypot
 
 /** A height-scaled design space with clusters anchored to the two hand grips. */
 internal class ControlGeometry(val width: Float, val height: Float) {
-    val unit = minOf(width / 1000f, height / 500f)
+    // Landscape uses the 1000x500 design space. In portrait the same space
+    // would shrink to a thin strip, so scale by width alone: controls stay
+    // thumb-sized and vertically spread around the screen center.
+    val unit = if (height > width * 1.2f) width / 760f else minOf(width / 1000f, height / 500f)
     fun x(value: Float): Float = when {
         value <= .4f -> width * .16f + (value - .16f) * 1000f * unit
         value >= .6f -> width * .84f + (value - .84f) * 1000f * unit

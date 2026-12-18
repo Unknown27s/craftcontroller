@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +38,9 @@ fun ManagerQrCard(
     compact: Boolean = false,
     onEnsureServer: () -> Boolean,
     onAnnounce: (ManagerEndpoint) -> Boolean,
+    autoConnect: Boolean = false,
+    onAutoConnectChange: (Boolean) -> Unit = {},
+    onEndpointSaved: (ManagerEndpoint?) -> Unit = {},
 ) {
     val context = LocalContext.current
     var saved by remember { mutableStateOf(ManagerEndpoint.load(prefs)) }
@@ -51,13 +55,12 @@ fun ManagerQrCard(
     fun connect(endpoint: ManagerEndpoint) {
         endpoint.save(prefs)
         saved = endpoint
-        val started = onEnsureServer()
-        val sent = started && onAnnounce(endpoint)
-        message = when {
-            !started -> "Saved ${endpoint.ip}:${endpoint.port}, but the phone server could not start."
-            !sent -> "Saved ${endpoint.ip}:${endpoint.port}. Press Send again once the server is running."
-            else -> "Sent DSU announcement to ${endpoint.ip}:${endpoint.port}."
-        }
+        // Automatic from here: the host starts the phone server, waits until
+        // its socket is bound, then keeps announcing until the PC subscribes.
+        // No manual "start server" / "send again" step is needed after a scan.
+        onAutoConnectChange(true)
+        onEndpointSaved(endpoint)
+        message = "Connecting automatically to ${endpoint.ip}:${endpoint.port} — keep DSU Manager open on the PC."
     }
 
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
@@ -109,15 +112,16 @@ fun ManagerQrCard(
 
     val state = when {
         saved == null -> "No PC endpoint yet"
-        status.peers > 0 -> "${status.peers} PC subscriber(s) · controller data is being sent"
-        status.running -> "Waiting for the PC to subscribe"
-        else -> "Phone server is off · press Send again to restart it"
+        status.peers > 0 -> "Connected — ${status.peers} PC subscriber(s) · controller data is being sent"
+        autoConnect -> "Connecting automatically… waiting for the PC to subscribe"
+        status.running -> "Listening · waiting for the PC to subscribe"
+        else -> "Phone server is off · turn on Auto-connect or press Send again"
     }
 
     Surface(shape = RoundedCornerShape(20.dp), color = Color(0xFF182631)) {
         Column(Modifier.fillMaxWidth().padding(if (compact) 16.dp else 20.dp), verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
             Text("Connect to your PC", style = MaterialTheme.typography.titleLarge)
-            Text(if (compact) "Scan the code shown by DSU Manager. It is sent immediately." else "On the Windows PC, open DSU Manager and press Start to show its QR. Scanning sends the DSU announcement straight away, then the PC subscribes to this phone.", style = MaterialTheme.typography.bodyMedium)
+            Text(if (compact) "Scan the code shown by DSU Manager — it connects automatically." else "On the Windows PC, open DSU Manager and press Start to show its QR. Scanning sends the DSU announcement straight away, then the PC subscribes to this phone.", style = MaterialTheme.typography.bodyMedium)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(onClick = ::beginScan) { Text("Scan QR code") }
                 OutlinedButton(onClick = {
@@ -140,11 +144,18 @@ fun ManagerQrCard(
                         .onFailure { message = "Open Android app settings manually to enable camera access." }
                 }) { Text("Camera settings") }
             }
+            if (saved != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Auto-connect", style = MaterialTheme.typography.titleMedium)
+                    Text("Start the server and announce to this PC automatically — after a scan and when the app opens", style = MaterialTheme.typography.bodySmall, color = Color(0xFF92A7BB))
+                }
+                Switch(autoConnect, onAutoConnectChange)
+            }
             if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.primary)
             if (saved != null) {
                 Text("PC endpoint: ${saved!!.ip}:${saved!!.port}", style = MaterialTheme.typography.titleMedium)
                 Text(state, style = MaterialTheme.typography.bodyMedium)
-                TextButton(onClick = { saved?.forget(prefs); saved = null; message = "PC endpoint removed." }) { Text("Forget endpoint") }
+                TextButton(onClick = { saved?.forget(prefs); saved = null; onAutoConnectChange(false); onEndpointSaved(null); message = "PC endpoint removed." }) { Text("Forget endpoint") }
             } else {
                 Text(state, style = MaterialTheme.typography.bodyMedium)
             }
@@ -152,7 +163,7 @@ fun ManagerQrCard(
             if (!compact || showDetails) {
                 Text("Scanning sends a DSU version announcement over UDP to the Manager port in the QR. The PC then subscribes to this phone's listener; that subscription is what makes controller data flow.",
                     style = MaterialTheme.typography.bodySmall, color = Color(0xFFB0A8BC))
-                Text("Opening the camera pauses the foreground server. It restarts automatically when you return, before the announcement is sent.",
+                Text("Opening the camera pauses the foreground server. On return it restarts automatically, waits until its socket is bound, then announces repeatedly until the PC subscribes — no manual steps.",
                     style = MaterialTheme.typography.bodySmall, color = Color(0xFFB0A8BC))
                 Text("A saved address alone is not a connection. The subscriber count is the evidence that the PC is receiving controller data.",
                     style = MaterialTheme.typography.bodySmall, color = Color(0xFFB0A8BC))

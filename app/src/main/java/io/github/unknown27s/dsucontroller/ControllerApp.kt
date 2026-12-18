@@ -1,6 +1,7 @@
 package io.github.unknown27s.dsucontroller
 
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.SharedPreferences
 import android.net.Uri
 import android.view.HapticFeedbackConstants
@@ -24,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
@@ -39,6 +41,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import io.github.unknown27s.dsucontroller.core.ControllerState
 import io.github.unknown27s.dsucontroller.core.DsuServer
 import io.github.unknown27s.dsucontroller.core.PadButton
+import kotlinx.coroutines.delay
 
 private val accents = listOf(Color(0xFF8BD5CA), Color(0xFF8AADF4), Color(0xFFC6A0F6), Color(0xFFF5A97F))
 private val accentNames = listOf("Mint", "Blue", "Violet", "Peach")
@@ -72,6 +75,12 @@ fun ControllerApp(
     var diagonals by remember { mutableStateOf(prefs.safeBoolean("diagonals", true)) }
     var stickyDpad by remember { mutableStateOf(prefs.safeBoolean("stickyDpad", true)) }
     var floatingSticks by remember { mutableStateOf(prefs.safeBoolean("floatingSticks", false)) }
+    var shell by remember { mutableStateOf(runCatching { ShellTheme.valueOf(prefs.getString("shell", "") ?: "") }.getOrNull() ?: ShellTheme.MIDNIGHT) }
+    var buttonShape by remember { mutableStateOf(runCatching { ButtonShape.valueOf(prefs.getString("buttonShape", "") ?: "") }.getOrNull() ?: ButtonShape.ROUND) }
+    var extraKeys by remember { mutableStateOf(ExtraKeySettings.load(prefs)) }
+    var savedEndpoint by remember { mutableStateOf(ManagerEndpoint.load(prefs)) }
+    var autoConnect by remember { mutableStateOf(prefs.safeBoolean("autoConnect", false)) }
+    var connectAttempt by remember { mutableIntStateOf(0) }
     var addresses by remember { mutableStateOf(addressesProvider()) }
     var showDiscard by remember { mutableStateOf(false) }
     val previousButtons = remember { arrayOf(emptySet<PadButton>()) }
@@ -79,6 +88,9 @@ fun ControllerApp(
     val context = LocalContext.current
     val accent = accents[accentIndex]
     val validPort = port.toIntOrNull()?.takeIf { it in 1024..65535 }
+    val configuration = LocalConfiguration.current
+    val narrow = configuration.screenWidthDp < 600
+    val portrait = configuration.orientation == Configuration.ORIENTATION_PORTRAIT
     fun goSettings() {
         server.input.set(ControllerState()); previousButtons[0] = emptySet()
         addresses = addressesProvider(); page = "settings"
@@ -87,9 +99,24 @@ fun ControllerApp(
         server.stop("Stopped: layout editor opened")
         draft = preset.layout(custom); selected = null; page = "editor"
     }
+    fun setAutoConnect(value: Boolean) {
+        autoConnect = value
+        prefs.edit().putBoolean("autoConnect", value).apply()
+        if (value && savedEndpoint != null) connectAttempt++
+    }
+    fun onEndpointSaved(endpoint: ManagerEndpoint?) {
+        savedEndpoint = endpoint
+        if (endpoint != null) connectAttempt++
+    }
+
     fun toggleServer() {
-        if (status.running) server.stop("Stopped by you") else validPort?.let {
+        if (status.running) {
+            server.stop("Stopped by you")
+            // A manual stop wins: auto-connect must not restart behind the user.
+            autoConnect = false; prefs.edit().putBoolean("autoConnect", false).apply()
+        } else validPort?.let {
             prefs.edit().putInt("port", it).apply(); addresses = addressesProvider(); onStart(it)
+            if (savedEndpoint != null) setAutoConnect(true)
         }
     }
     fun ensureServer(): Boolean {
@@ -102,6 +129,22 @@ fun ControllerApp(
         return true
     }
     fun announce(endpoint: ManagerEndpoint): Boolean = server.announce(endpoint.ip, endpoint.port)
+    // Auto-connect: start the listener, wait until its socket is actually
+    // bound, then announce about once a second until the PC subscribes.
+    // Runs after a QR scan/manual connect, on manual server start, and on
+    // app open when the saved toggle is on. Paused while the window is
+    // unfocused (backgrounded/scanner) and in the layout editor, so the
+    // foreground-only lifecycle still stops everything cleanly.
+    LaunchedEffect(connectAttempt, autoConnect, savedEndpoint, page, inputFocused, validPort) {
+        val endpoint = savedEndpoint
+        if (!autoConnect || endpoint == null || page == "editor" || !inputFocused) return@LaunchedEffect
+        repeat(30) {
+            val current = server.status.value
+            if (current.peers > 0) return@LaunchedEffect
+            if (current.running) server.announce(endpoint.ip, endpoint.port) else ensureServer()
+            delay(1000)
+        }
+    }
     fun openLink(url: String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
     BackHandler(page != "play") {
         when (page) { "editor" -> showDiscard = true; "receiver" -> page = "settings"; else -> page = "play" }
@@ -114,12 +157,14 @@ fun ControllerApp(
                 "receiver" -> ReceiverSetupScreen(prefs, status, addresses, port, validPort != null,
                     onBack = { page = "settings" }, onRefresh = { addresses = addressesProvider() },
                     onToggleServer = ::toggleServer, onOpenLink = ::openLink,
-                    onEnsureServer = ::ensureServer, onAnnounce = ::announce)
-                "settings" -> Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 24.dp)) {
+                    onEnsureServer = ::ensureServer, onAnnounce = ::announce,
+                    autoConnect = autoConnect, onAutoConnectChange = ::setAutoConnect,
+                    onEndpointSaved = ::onEndpointSaved)
+                "settings" -> Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = if (narrow) 16.dp else 24.dp)) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         TextButton(onClick = { page = "play" }) { Text("Back to controller") }
                         Text("Settings", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-                        Text("CraftController", style = MaterialTheme.typography.labelMedium, color = Color(0xFF8DA2B6))
+                        if (!narrow) Text("CraftController", style = MaterialTheme.typography.labelMedium, color = Color(0xFF8DA2B6))
                     }
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("Connection", "Controls", "Appearance", "Advanced").forEach { title ->
@@ -131,21 +176,44 @@ fun ControllerApp(
                             Spacer(Modifier.height(2.dp))
                             when (category) {
                                 "Connection" -> {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Top) {
-                                    Column(Modifier.weight(.46f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    if (narrow) {
+                                        // Portrait phones: stack instead of squeezing two columns.
+                                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     SettingsGroup("Phone server") {
                                         SettingRow(if (status.running) "Server is running" else "Start your controller", status.message) {
                                             Switch(status.running, { toggleServer() }, enabled = validPort != null || status.running)
+                                        }
+                                        SettingRow("Auto-connect to saved PC", if (savedEndpoint == null) "Scan a Manager QR code first" else "Starts the server and announces until the PC subscribes") {
+                                            Switch(autoConnect, ::setAutoConnect, enabled = savedEndpoint != null)
                                         }
                                         SettingRow("PC subscription", if (status.peers == 0) "Waiting for a PC. A saved QR is not a connection." else "${status.peers} active DSU subscriber(s) · Windows output not verified")
                                         SettingRow("Phone address", "$addresses · UDP $port", onClick = { addresses = addressesProvider() }) { Text("Refresh", color = accent) }
                                     }
                                     OutlinedButton(onClick = { addresses = addressesProvider(); page = "receiver" }, modifier = Modifier.fillMaxWidth()) { Text("PC setup & troubleshooting") }
+                                            ManagerQrCard(prefs, status, compact = true, onEnsureServer = ::ensureServer, onAnnounce = ::announce,
+                                            autoConnect = autoConnect, onAutoConnectChange = ::setAutoConnect, onEndpointSaved = ::onEndpointSaved)
+                                        }
+                                    } else {
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.Top) {
+                                            Column(Modifier.weight(.46f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    SettingsGroup("Phone server") {
+                                        SettingRow(if (status.running) "Server is running" else "Start your controller", status.message) {
+                                            Switch(status.running, { toggleServer() }, enabled = validPort != null || status.running)
+                                        }
+                                        SettingRow("Auto-connect to saved PC", if (savedEndpoint == null) "Scan a Manager QR code first" else "Starts the server and announces until the PC subscribes") {
+                                            Switch(autoConnect, ::setAutoConnect, enabled = savedEndpoint != null)
+                                        }
+                                        SettingRow("PC subscription", if (status.peers == 0) "Waiting for a PC. A saved QR is not a connection." else "${status.peers} active DSU subscriber(s) · Windows output not verified")
+                                        SettingRow("Phone address", "$addresses · UDP $port", onClick = { addresses = addressesProvider() }) { Text("Refresh", color = accent) }
                                     }
-                                    Column(Modifier.weight(.54f)) {
-                                        Spacer(Modifier.height(4.dp))
-                                        ManagerQrCard(prefs, status, compact = true, onEnsureServer = ::ensureServer, onAnnounce = ::announce)
-                                    }
+                                    OutlinedButton(onClick = { addresses = addressesProvider(); page = "receiver" }, modifier = Modifier.fillMaxWidth()) { Text("PC setup & troubleshooting") }
+                                            }
+                                            Column(Modifier.weight(.54f)) {
+                                                Spacer(Modifier.height(4.dp))
+                                                ManagerQrCard(prefs, status, compact = true, onEnsureServer = ::ensureServer, onAnnounce = ::announce,
+                                            autoConnect = autoConnect, onAutoConnectChange = ::setAutoConnect, onEndpointSaved = ::onEndpointSaved)
+                                            }
+                                        }
                                     }
                                 }
                                 "Controls" -> {
@@ -183,6 +251,35 @@ fun ControllerApp(
                                             Slider(deadZone, { deadZone = it }, onValueChangeFinished = { prefs.edit().putFloat("deadZone", deadZone).apply() }, valueRange = 0f.. .4f)
                                         }
                                     }
+                                    SettingsGroup("Extra keys · E1–E4") {
+                                        Text("Four extra programmable buttons. Choose what each one sends and how it behaves. Show, hide, move or resize them in Layout studio.", Modifier.padding(horizontal = 18.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = Color(0xFF92A7BB))
+                                        extraKeys.keys.sorted().forEach { id ->
+                                            val config = extraKeys.getValue(id)
+                                            Column(Modifier.padding(horizontal = 18.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text("$id → ${config.target.displayLabel()} · ${config.mode.name}", style = MaterialTheme.typography.titleMedium)
+                                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    ExtraKeyMode.entries.forEach { mode ->
+                                                        FilterChip(config.mode == mode, {
+                                                            val updated = config.copy(mode = mode)
+                                                            extraKeys = extraKeys + (id to updated)
+                                                            ExtraKeySettings.save(prefs, id, updated)
+                                                        }, label = { Text(mode.name) })
+                                                    }
+                                                }
+                                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    listOf(PadButton.A, PadButton.B, PadButton.X, PadButton.Y, PadButton.L1, PadButton.R1, PadButton.L2, PadButton.R2, PadButton.L3, PadButton.R3, PadButton.SHARE, PadButton.OPTIONS, PadButton.HOME, PadButton.UP, PadButton.DOWN, PadButton.LEFT, PadButton.RIGHT).forEach { button ->
+                                                        FilterChip(config.target == button, {
+                                                            val updated = config.copy(target = button)
+                                                            extraKeys = extraKeys + (id to updated)
+                                                            ExtraKeySettings.save(prefs, id, updated)
+                                                        }, label = { Text(button.displayLabel()) })
+                                                    }
+                                                }
+                                            }
+                                            HorizontalDivider(color = Color.White.copy(alpha = .04f))
+                                        }
+                                        Text("Hold sends while pressed · Turbo rapid-fires while held · Toggle locks on with one tap and releases with the next.", Modifier.padding(horizontal = 18.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = Color(0xFF92A7BB))
+                                    }
                                 }
                                 "Appearance" -> {
                                     SettingsGroup("Make it yours") {
@@ -193,6 +290,22 @@ fun ControllerApp(
                                                     accentIndex = index; prefs.edit().putInt("accent", index).apply()
                                                 }, label = { Text(name, color = accents[index]) }) }
                                             }
+                                            Text("Controller shell", style = MaterialTheme.typography.titleMedium)
+                                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                ShellTheme.entries.forEach { option ->
+                                                    FilterChip(shell == option, {
+                                                        shell = option; prefs.edit().putString("shell", option.name).apply()
+                                                    }, label = { Text(option.title) })
+                                                }
+                                            }
+                                            Text("Face-button shape", style = MaterialTheme.typography.titleMedium)
+                                            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                ButtonShape.entries.forEach { option ->
+                                                    FilterChip(buttonShape == option, {
+                                                        buttonShape = option; prefs.edit().putString("buttonShape", option.name).apply()
+                                                    }, label = { Text(option.title) })
+                                                }
+                                            }
                                             Text("Control contrast · ${(opacity * 100).toInt()}%")
                                             Slider(opacity, { opacity = it }, onValueChangeFinished = { prefs.edit().putFloat("opacity", opacity).apply() }, valueRange = .5f..1f)
                                             Text("ABXY keeps Xbox-style colors. Play is always full screen; swipe an edge to reveal system bars.", style = MaterialTheme.typography.bodySmall, color = Color(0xFF92A7BB))
@@ -200,7 +313,7 @@ fun ControllerApp(
                                     }
                                     Surface(shape = RoundedCornerShape(20.dp), color = Color(0xFF090D13)) {
                                         Gamepad(Modifier.fillMaxWidth().height(230.dp), false, deadZone, LayoutPreset.STANDARD.layout(custom), accent, false, null,
-                                            {}, { _, _, _ -> }, {}, opacity = opacity)
+                                            {}, { _, _, _ -> }, {}, opacity = opacity, shell = shell, buttonShape = buttonShape, extraKeys = extraKeys)
                                     }
                                 }
                                 "Advanced" -> {
@@ -216,7 +329,7 @@ fun ControllerApp(
                                         SettingRow("Foreground only", "Screen lock, another app, QR scanner or a real IPv4/network change stops the server. Return and restart explicitly.")
                                     }
                                     SettingsGroup("About & compatibility") {
-                                        SettingRow("DSU Manager pairing", "QR scanning stores the PC endpoint only. The post-scan handshake is not implemented; Windows Xbox output is not verified.")
+                                        SettingRow("DSU Manager pairing", "QR scanning saves the PC endpoint, starts the server and announces automatically until the PC subscribes. Windows Xbox output is still not verified.")
                                         SettingRow("Protocol & limits", "DSU 1001 · digital triggers · no motion, rumble or external-gamepad forwarding")
                                         SettingRow("DSU Manager guide", "Official receiver documentation", onClick = { openLink("https://github.com/breeze2/dsu-manager-guides") }) { Text("Open", color = accent) }
                                         SettingRow("Protocol guide", "Public cemuhook specification", onClick = { openLink("https://v1993.github.io/cemuhook-protocol/") }) { Text("Open", color = accent) }
@@ -260,13 +373,21 @@ fun ControllerApp(
                                 if (haptics && (state.buttons - previousButtons[0]).isNotEmpty()) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                 previousButtons[0] = state.buttons
                                 server.input.set(if (status.running && inputFocused) state else ControllerState())
-                            }, diagonals = diagonals, stickyDpad = stickyDpad, floatingSticks = floatingSticks, opacity = opacity)
+                            }, diagonals = diagonals, stickyDpad = stickyDpad, floatingSticks = floatingSticks, opacity = opacity,
+                            shell = shell, buttonShape = buttonShape, extraKeys = extraKeys)
                     }
                     if (page == "play") {
                         FilledTonalIconButton(onClick = ::goSettings, modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp)
                             .semantics { contentDescription = "Settings and connection" },
                             colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = Color(0xFF1A2835))) {
                             Canvas(Modifier.size(22.dp)) { drawControlSymbol("Settings", Offset(size.width / 2, size.height / 2), size.width * .40f, accent) }
+                        }
+                        if (portrait) {
+                            Surface(modifier = Modifier.align(Alignment.TopCenter).padding(top = 54.dp),
+                                shape = RoundedCornerShape(50), color = Color(0xFF15202C).copy(alpha = .9f)) {
+                                Text("Rotate phone sideways for the full controller", Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelSmall, color = Color(0xFFB2C2D2), maxLines = 1)
+                            }
                         }
                         val stateText = when {
                             !status.running -> if (status.message == "Stopped") "Offline · start in Settings" else status.message

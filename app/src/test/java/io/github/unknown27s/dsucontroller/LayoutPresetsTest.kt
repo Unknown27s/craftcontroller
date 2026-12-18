@@ -21,6 +21,10 @@ class LayoutPresetsTest {
         assertTrue("LS" in left && "RS" !in left && "A" !in left)
         assertTrue("RS" in right && "LS" !in right && "Dpad" !in right)
         assertTrue("Dpad" in left)
+        assertTrue("E1" in left && "E2" !in left)
+        assertTrue("E2" in right && "E1" !in right)
+        val standard = LayoutPreset.STANDARD.layout(defaultLayout()).filter { it.visible }.map { it.id }
+        assertTrue(standard.containsAll(listOf("E1", "E2", "E3", "E4")))
         assertEquals(LayoutPreset.CUSTOM, LayoutPreset.fromName("unknown"))
         assertEquals(LayoutPreset.COMPACT, LayoutPreset.fromName("COMPACT"))
     }

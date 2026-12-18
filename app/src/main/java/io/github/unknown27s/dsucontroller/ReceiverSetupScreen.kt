@@ -37,6 +37,9 @@ fun ReceiverSetupScreen(
     onOpenLink: (String) -> Unit,
     onEnsureServer: () -> Boolean,
     onAnnounce: (ManagerEndpoint) -> Boolean,
+    autoConnect: Boolean = false,
+    onAutoConnectChange: (Boolean) -> Unit = {},
+    onEndpointSaved: (ManagerEndpoint?) -> Unit = {},
 ) {
     val context = LocalContext.current
     var notice by remember { mutableStateOf("") }
@@ -55,7 +58,8 @@ fun ReceiverSetupScreen(
                 Text("CraftController + your existing DSU Manager", style = MaterialTheme.typography.bodySmall)
             }
         }
-        ManagerQrCard(prefs, status, onEnsureServer = onEnsureServer, onAnnounce = onAnnounce)
+        ManagerQrCard(prefs, status, onEnsureServer = onEnsureServer, onAnnounce = onAnnounce,
+            autoConnect = autoConnect, onAutoConnectChange = onAutoConnectChange, onEndpointSaved = onEndpointSaved)
         Surface(shape = RoundedCornerShape(20.dp), color = Color(0xFF142536)) {
             Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("This phone’s DSU listener", style = MaterialTheme.typography.titleLarge)
@@ -99,7 +103,7 @@ fun ReceiverSetupScreen(
         Text("Setup checklist", style = MaterialTheme.typography.titleLarge)
         Text("1. Keep the Windows PC and phone on the same trusted LAN.\n" +
             "2. Open your existing DSU Manager installation. No new receiver is required.\n" +
-            "3. In Settings → Connection, scan the QR shown by DSU Manager. The announcement is sent immediately.\n" +
+            "3. In Settings → Connection, scan the QR shown by DSU Manager. The app then connects automatically: it starts the phone server, announces repeatedly, and stops retrying once the PC subscribes.\n" +
             "4. Watch the subscriber count: zero means the PC has not subscribed; above zero means data packets are being delivered.\n" +
             "5. Verify all three stages separately: DSU subscription, a Windows virtual gamepad, and input reaching the game.")
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

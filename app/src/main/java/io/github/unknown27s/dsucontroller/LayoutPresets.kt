@@ -10,12 +10,12 @@ enum class LayoutPreset(val title: String, val description: String) {
 
     fun layout(custom: List<ControlPlacement>): List<ControlPlacement> = when (this) {
         STANDARD -> defaultLayout()
-        COMPACT -> defaultLayout().map { it.copy(visible = it.id !in setOf("L3", "R3", "Share", "Home")) }
+        COMPACT -> defaultLayout().map { it.copy(visible = it.id !in setOf("L3", "R3", "Share", "Home", "E3", "E4")) }
         LEFT -> defaultLayout().map {
-            it.copy(visible = it.id in setOf("LS", "Dpad", "L1", "L2", "L3", "Start", "Home"))
+            it.copy(visible = it.id in setOf("LS", "Dpad", "L1", "L2", "L3", "Start", "Home", "E1", "E3"))
         }
         RIGHT -> defaultLayout().map {
-            it.copy(visible = it.id in setOf("RS", "A", "B", "X", "Y", "R1", "R2", "R3", "Start", "Home"))
+            it.copy(visible = it.id in setOf("RS", "A", "B", "X", "Y", "R1", "R2", "R3", "Start", "Home", "E2", "E4"))
         }
         CUSTOM -> custom
     }

@@ -78,7 +78,8 @@ class DsuServer internal constructor(private val codec: DsuCodec, private val so
         val target = InetSocketAddress(host, port)
         val base = System.nanoTime()
         val token = generation
-        repeat(repeats) { index -> announcements += Announcement(target, base + index * spacingMs * 1_000_000, token) }
+        val spacingNs = spacingMs * 1_000_000L
+        repeat(repeats) { index -> announcements += Announcement(target, base + index * spacingNs, token, spacingNs) }
         return true
     }
 
@@ -123,12 +124,20 @@ class DsuServer internal constructor(private val codec: DsuCodec, private val so
                 }
             }
             fun drainAnnouncements(now: Long) {
-                while (true) {
-                    val next = announcements.peek() ?: return
-                    if (next.due > now) return
-                    if (!announcements.remove(next)) continue
-                    if (next.token != token) continue
-                    sendTo(next.target, codec.version())
+                val next = announcements.peek() ?: return
+                if (next.due > now) return
+                if (!announcements.remove(next)) return
+                if (next.token != token) return
+                sendTo(next.target, codec.version())
+                // Binding can take longer than the repeat spacing (for example
+                // right after the QR scanner restarts this server). Re-space any
+                // overdue repeats instead of bursting them into the PC at once:
+                // the reference app sends its announcement at 0/60/120 ms.
+                var due = now
+                for (pending in announcements) {
+                    if (pending.token != token) continue
+                    due += pending.spacingNs
+                    if (pending.due < due) pending.due = due
                 }
             }
             drainAnnouncements(System.nanoTime())
@@ -194,7 +203,7 @@ class DsuServer internal constructor(private val codec: DsuCodec, private val so
 
     private data class Peer(var refreshed: Long, var sequence: Int = 1)
 
-    private data class Announcement(val target: InetSocketAddress, val due: Long, val token: Int)
+    private data class Announcement(val target: InetSocketAddress, var due: Long, val token: Int, val spacingNs: Long)
 
     companion object {
         const val MAX_PEERS = 8

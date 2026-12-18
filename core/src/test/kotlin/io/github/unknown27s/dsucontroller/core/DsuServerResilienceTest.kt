@@ -55,6 +55,31 @@ class DsuServerResilienceTest {
         } finally { server.stop()?.join(); scope.cancel() }
     }
 
+    @Test fun announcementRepeatsAreSpacedNotBurst() = runBlocking<Unit> {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val server = DsuServer(DsuCodec(1, ByteArray(6)))
+        val port = DatagramSocket(0).use { it.localPort }
+        try {
+            DatagramSocket(0).use { client ->
+                client.soTimeout = 3000
+                server.start(scope, port)
+                withTimeout(5000) { server.status.first { it.running } }
+                // Like the QR-scan flow: repeats must stay spaced instead of
+                // arriving as one burst.
+                assertTrue(server.announce("127.0.0.1", client.localPort, repeats = 3, spacingMs = 150))
+                val times = mutableListOf<Long>()
+                repeat(3) {
+                    val packet = DatagramPacket(ByteArray(200), 200)
+                    client.receive(packet)
+                    assertEquals(22, packet.length)
+                    times += System.nanoTime()
+                }
+                assertTrue("repeat 2 burst: ${(times[1] - times[0]) / 1_000_000} ms", times[1] - times[0] >= 100_000_000L)
+                assertTrue("repeat 3 burst: ${(times[2] - times[1]) / 1_000_000} ms", times[2] - times[1] >= 100_000_000L)
+            }
+        } finally { server.stop()?.join(); scope.cancel() }
+    }
+
     @Test fun failedStreamPeerIsIsolatedAndCanResubscribe() = runBlocking<Unit> {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val failPeer = AtomicBoolean(false)

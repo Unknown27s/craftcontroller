@@ -25,7 +25,11 @@ class DsuCodecTest {
         assertEquals(1, bytes[31].toInt())
         assertEquals(0x1020304, b.getInt(32))
         for (i in 40..43) assertEquals(128, bytes[i].toInt() and 255)
-        for (i in 56..99) assertEquals(0, bytes[i].toInt())
+        // Touchpad/motion regions stay zero; bytes 68..75 are the live epoch
+        // microsecond timestamp added in 0.7.1.
+        for (i in 56..67) assertEquals(0, bytes[i].toInt())
+        for (i in 76..99) assertEquals(0, bytes[i].toInt())
+        assertTrue(b.getLong(68) > 0)
         val expected = b.getInt(8)
         bytes.fill(0, 8, 12)
         assertEquals(expected, CRC32().apply { update(bytes) }.value.toInt())

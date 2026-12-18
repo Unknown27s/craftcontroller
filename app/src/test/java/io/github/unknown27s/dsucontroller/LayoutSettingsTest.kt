@@ -2,11 +2,12 @@ package io.github.unknown27s.dsucontroller
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LayoutSettingsTest {
     @Test fun oldFourPartDpadMigratesWithoutDiscardingOtherControls() {
-        val legacy = defaultLayout().filter { it.id != "Dpad" }.map { it.copy(scale = 1.3f, visible = it.id != "L2") } +
+        val legacy = defaultLayout().filter { it.id != "Dpad" && it.id !in setOf("E1", "E2", "E3", "E4") }.map { it.copy(scale = 1.3f, visible = it.id != "L2") } +
             listOf(ControlPlacement("↑", .3f, .5f), ControlPlacement("←", .2f, .6f),
                 ControlPlacement("→", .4f, .6f), ControlPlacement("↓", .3f, .7f))
         val root = JSONObject(LayoutSettings.encode(legacy)).put("version", 1)
@@ -18,6 +19,17 @@ class LayoutSettingsTest {
         assertEquals(.3f, dpad.x, .0001f)
         assertEquals(.6f, dpad.y, .0001f)
         assertEquals(converted, LayoutSettings.decode(LayoutSettings.encode(converted)))
+    }
+
+    @Test fun version2LayoutMigratesExtrasWithoutDiscardingSavedControls() {
+        val oldIds = setOf("L2", "L1", "R1", "R2", "Dpad", "Y", "X", "B", "A", "Share", "Home", "Start", "L3", "R3", "LS", "RS")
+        val oldLayout = defaultLayout().filter { it.id in oldIds }.map { it.copy(scale = 1.3f, visible = it.id != "L2") }
+        val root = org.json.JSONObject(LayoutSettings.encode(oldLayout)).put("version", 2)
+        val converted = LayoutSettings.decode(root.toString())
+        assertEquals(defaultLayout().size, converted.size)
+        assertEquals(oldLayout, converted.filter { it.id in oldIds })
+        // Extra keys arrive at their defaults and can be hidden in the editor.
+        assertTrue(converted.filter { it.id in setOf("E1", "E2", "E3", "E4") }.all { it.visible })
     }
 
     @Test fun customLayoutRoundTripsPositionSizeAndVisibility() {
