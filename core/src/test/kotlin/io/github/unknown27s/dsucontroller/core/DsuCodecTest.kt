@@ -46,6 +46,39 @@ class DsuCodecTest {
         assertEquals(255, clamped[43].toInt() and 255)
     }
 
+    @Test fun analogTriggersAndMotionAreWritten() {
+        val state = ControllerState(
+            leftTrigger = .25f, rightTrigger = 1f,
+            motion = MotionSample(accelX = 1f, accelY = 2f, accelZ = 3f, gyroPitch = 10f, gyroYaw = 20f, gyroRoll = 30f),
+        )
+        val bytes = codec.data(state, 1)
+        val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        // Analog bytes sit at packet offset 20 + payload offset (L2=35, R2=34).
+        assertEquals(64, bytes[20 + 35].toInt() and 255)
+        assertEquals(255, bytes[20 + 34].toInt() and 255)
+        // No digital trigger bits: the UI adds those only past its threshold.
+        assertEquals(0, bytes[37].toInt() and 255 and 0b11)
+        assertEquals(1f, b.getFloat(76), .0001f)
+        assertEquals(2f, b.getFloat(80), .0001f)
+        assertEquals(3f, b.getFloat(84), .0001f)
+        assertEquals(10f, b.getFloat(88), .0001f)
+        assertEquals(20f, b.getFloat(92), .0001f)
+        assertEquals(30f, b.getFloat(96), .0001f)
+        // Digital-only trigger press (e.g. extra turbo key) still sends 255.
+        val digital = codec.data(ControllerState(setOf(PadButton.L2)), 2)
+        assertEquals(255, digital[20 + 35].toInt() and 255)
+    }
+
+    @Test fun motionTimestampsStrictlyIncrease() {
+        var previous = -1L
+        repeat(1000) {
+            val bytes = codec.data(ControllerState(), it)
+            val ts = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).getLong(68)
+            assertTrue("timestamp $ts did not advance past $previous", ts > previous)
+            previous = ts
+        }
+    }
+
     @Test fun validateInfoAndSubscriptions() {
         assertEquals(DsuCodec.Request.Info(listOf(0, 3)), codec.decode(request(0x100001, byteArrayOf(2, 0, 0, 0, 0, 3))))
         assertNull(codec.decode(request(0x100001, byteArrayOf(-1, -1, -1, -1))))

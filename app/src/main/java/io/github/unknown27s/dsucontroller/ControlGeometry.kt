@@ -30,6 +30,16 @@ internal class ControlGeometry(val width: Float, val height: Float) {
     fun normalizedY(value: Float) = .5f + (value - height * .5f) / (500f * unit)
 }
 
+/**
+ * Analog trigger pressure (0f released .. 1f fully pulled) from the pointer's
+ * vertical position inside an extended trigger zone: top = light touch,
+ * bottom = fully pulled. Center of the zone is exactly half pressure.
+ */
+internal fun triggerPressure(pointerY: Float, centerY: Float, zoneHeight: Float): Float {
+    if (zoneHeight <= 0f) return 0f
+    return ((pointerY - (centerY - zoneHeight / 2f)) / zoneHeight).coerceIn(0f, 1f)
+}
+
 /** One pointer owns the entire D-pad, including its center and diagonal regions. */
 internal fun dpadButtons(x: Float, y: Float, radius: Float, diagonals: Boolean, sticky: Boolean): Set<PadButton> {
     if (!sticky && maxOf(abs(x), abs(y)) > radius * 1.35f) return emptySet()

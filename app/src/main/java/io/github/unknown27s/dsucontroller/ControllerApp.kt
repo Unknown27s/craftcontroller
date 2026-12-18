@@ -2,6 +2,12 @@ package io.github.unknown27s.dsucontroller
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Handler
+import android.os.Looper
 import android.content.SharedPreferences
 import android.net.Uri
 import android.view.HapticFeedbackConstants
@@ -40,6 +46,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import io.github.unknown27s.dsucontroller.core.ControllerState
 import io.github.unknown27s.dsucontroller.core.DsuServer
+import io.github.unknown27s.dsucontroller.core.MotionSample
 import io.github.unknown27s.dsucontroller.core.PadButton
 import kotlinx.coroutines.delay
 
@@ -81,11 +88,24 @@ fun ControllerApp(
     var savedEndpoint by remember { mutableStateOf(ManagerEndpoint.load(prefs)) }
     var autoConnect by remember { mutableStateOf(prefs.safeBoolean("autoConnect", false)) }
     var connectAttempt by remember { mutableIntStateOf(0) }
+    var triggerThreshold by remember { mutableFloatStateOf(prefs.safeFloat("triggerThreshold", .5f, .1f.. .9f)) }
+    var motionEnabled by remember { mutableStateOf(prefs.safeBoolean("motion", false)) }
+    var motionSensitivity by remember { mutableFloatStateOf(prefs.safeFloat("motionSensitivity", 1f, .25f..3f)) }
+    var motionRateHz by remember { mutableIntStateOf(runCatching { prefs.getInt("motionRate", 200) }.getOrDefault(200).takeIf { it in listOf(120, 200, 250) } ?: 200) }
+    var touchState by remember { mutableStateOf(ControllerState()) }
+    var motionSample by remember { mutableStateOf(MotionSample()) }
+    var gyroBiasDeg by remember { mutableStateOf(Triple(0f, 0f, 0f)) }
+    var lastDisplayGyroDeg by remember { mutableStateOf(Triple(0f, 0f, 0f)) }
+    var hasMotionSample by remember { mutableStateOf(false) }
     var addresses by remember { mutableStateOf(addressesProvider()) }
     var showDiscard by remember { mutableStateOf(false) }
     val previousButtons = remember { arrayOf(emptySet<PadButton>()) }
     val view = LocalView.current
     val context = LocalContext.current
+    val sensorManager = remember { context.getSystemService(SensorManager::class.java) }
+    val accelerometer = remember { sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) }
+    val gyroscope = remember { sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) }
+    val windowManager = remember { context.getSystemService(WindowManager::class.java) }
     val accent = accents[accentIndex]
     val validPort = port.toIntOrNull()?.takeIf { it in 1024..65535 }
     val configuration = LocalConfiguration.current
@@ -145,6 +165,71 @@ fun ControllerApp(
             delay(1000)
         }
     }
+    val latestTouchState by rememberUpdatedState(touchState)
+    val latestMotionSensitivity by rememberUpdatedState(motionSensitivity)
+    val latestGyroBias by rememberUpdatedState(gyroBiasDeg)
+    val latestPage by rememberUpdatedState(page)
+
+    // Motion raises the DSU send rate (default 60 Hz is too coarse for gyro
+    // integration in Cemu/Dolphin); turning motion off restores it.
+    LaunchedEffect(motionEnabled, motionRateHz) {
+        server.setPacketRate(if (motionEnabled) motionRateHz else 60)
+    }
+
+    // Sensor pipeline: smoothed accelerometer + gyroscope, mapped to DSU
+    // wire units, merged into the live touch state. Publishes to the server
+    // only on the play page while running; in Settings it still samples so
+    // gyro calibration can capture a stationary bias.
+    DisposableEffect(motionEnabled, inputFocused, page, accelerometer, gyroscope) {
+        var listener: SensorEventListener? = null
+        if (motionEnabled && inputFocused && page != "editor") {
+            val created = object : SensorEventListener {
+                private var accelDevice: Triple<Float, Float, Float>? = null
+                private var gyroDeviceRad: Triple<Float, Float, Float>? = null
+                private var smoothX = 0f
+                private var smoothY = 0f
+                private var smoothZ = 0f
+                private var smoothed = false
+
+                override fun onSensorChanged(event: SensorEvent) {
+                    val rotation = (windowManager?.defaultDisplay?.rotation ?: 0) * 90
+                    when (event.sensor.type) {
+                        Sensor.TYPE_ACCELEROMETER -> {
+                            if (!smoothed) {
+                                smoothX = event.values[0]; smoothY = event.values[1]; smoothZ = event.values[2]; smoothed = true
+                            } else {
+                                val alpha = .3f
+                                smoothX += (event.values[0] - smoothX) * alpha
+                                smoothY += (event.values[1] - smoothY) * alpha
+                                smoothZ += (event.values[2] - smoothZ) * alpha
+                            }
+                            accelDevice = Triple(smoothX, smoothY, smoothZ)
+                        }
+                        Sensor.TYPE_GYROSCOPE -> gyroDeviceRad = Triple(event.values[0], event.values[1], event.values[2])
+                    }
+                    val accel = accelDevice
+                    val gyro = gyroDeviceRad
+                    if (accel != null && gyro != null) {
+                        val sample = MotionMapping.map(accel, gyro, rotation, latestGyroBias, latestMotionSensitivity)
+                        motionSample = sample
+                        lastDisplayGyroDeg = MotionMapping.displayGyroDeg(gyro, rotation)
+                        hasMotionSample = true
+                        if (latestPage == "play" && server.status.value.running) {
+                            server.input.set(latestTouchState.withMotion(sample))
+                        }
+                    }
+                }
+
+                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+            }
+            listener = created
+            val handler = Handler(Looper.getMainLooper())
+            accelerometer?.let { sensorManager?.registerListener(created, it, 10_000, handler) }
+            gyroscope?.let { sensorManager?.registerListener(created, it, 10_000, handler) }
+        }
+        onDispose { listener?.let { sensorManager?.unregisterListener(it) } }
+    }
+
     fun openLink(url: String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
     BackHandler(page != "play") {
         when (page) { "editor" -> showDiscard = true; "receiver" -> page = "settings"; else -> page = "play" }
@@ -250,6 +335,46 @@ fun ControllerApp(
                                             Text("Stick dead zone · ${(deadZone * 100).toInt()}%")
                                             Slider(deadZone, { deadZone = it }, onValueChangeFinished = { prefs.edit().putFloat("deadZone", deadZone).apply() }, valueRange = 0f.. .4f)
                                         }
+                                        Column(Modifier.padding(18.dp)) {
+                                            Text("Trigger activation · ${(triggerThreshold * 100).toInt()}%")
+                                            Text("Slide on LT/RT: top is a light touch, bottom is fully pulled. The digital press registers at this depth; pressure below it still sends analog values.", style = MaterialTheme.typography.bodySmall, color = Color(0xFF92A7BB))
+                                            Slider(triggerThreshold, { triggerThreshold = it }, onValueChangeFinished = { prefs.edit().putFloat("triggerThreshold", triggerThreshold).apply() }, valueRange = .1f.. .9f)
+                                        }
+                                    }
+                                    SettingsGroup("Motion · gyro + accelerometer") {
+                                        SettingRow("Motion sensors", when {
+                                            accelerometer == null && gyroscope == null -> "No motion sensors on this device"
+                                            gyroscope == null -> "Accelerometer only — no gyroscope on this device"
+                                            !motionEnabled -> "Off · enable for motion games in Cemu/Dolphin"
+                                            else -> "On · hold the phone like a controller; sending at ${motionRateHz} Hz"
+                                        }) {
+                                            Switch(motionEnabled, { motionEnabled = it; prefs.edit().putBoolean("motion", it).apply() },
+                                                enabled = accelerometer != null || gyroscope != null)
+                                        }
+                                        Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text("Gyro sensitivity · ${"%.2f".format(motionSensitivity)}×")
+                                            Slider(motionSensitivity, { motionSensitivity = it },
+                                                onValueChangeFinished = { prefs.edit().putFloat("motionSensitivity", motionSensitivity).apply() },
+                                                valueRange = .25f..3f, enabled = motionEnabled)
+                                            Text("Packet rate while motion is on", style = MaterialTheme.typography.titleSmall)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                listOf(120, 200, 250).forEach { hz ->
+                                                    FilterChip(motionRateHz == hz, {
+                                                        motionRateHz = hz; prefs.edit().putInt("motionRate", hz).apply()
+                                                    }, label = { Text("$hz Hz") }, enabled = motionEnabled)
+                                                }
+                                            }
+                                        }
+                                        SettingRow("Calibrate gyro",
+                                            when {
+                                                accelerometer == null && gyroscope == null -> "No motion sensors on this device"
+                                                !hasMotionSample -> "Enable motion sensors above first"
+                                                gyroBiasDeg.first == 0f && gyroBiasDeg.second == 0f && gyroBiasDeg.third == 0f -> "Hold the phone still, then tap Calibrate"
+                                                else -> "Stationary bias saved — hold still and tap again to recalibrate"
+                                            }) {
+                                            TextButton(enabled = motionEnabled && hasMotionSample, onClick = { gyroBiasDeg = lastDisplayGyroDeg }) { Text("Calibrate", color = accent) }
+                                        }
+                                        Text("Axes follow the DSU (DualShock) convention verified against Dolphin/Cemu. If a direction feels inverted in your emulator, flip it on the emulator side — signs live in one place in the app.", Modifier.padding(horizontal = 18.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = Color(0xFF92A7BB))
                                     }
                                     SettingsGroup("Extra keys · E1–E4") {
                                         Text("Four extra programmable buttons. Choose what each one sends and how it behaves. Show, hide, move or resize them in Layout studio.", Modifier.padding(horizontal = 18.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = Color(0xFF92A7BB))
@@ -313,7 +438,7 @@ fun ControllerApp(
                                     }
                                     Surface(shape = RoundedCornerShape(20.dp), color = Color(0xFF090D13)) {
                                         Gamepad(Modifier.fillMaxWidth().height(230.dp), false, deadZone, LayoutPreset.STANDARD.layout(custom), accent, false, null,
-                                            {}, { _, _, _ -> }, {}, opacity = opacity, shell = shell, buttonShape = buttonShape, extraKeys = extraKeys)
+                                            {}, { _, _, _ -> }, {}, opacity = opacity, triggerThreshold = triggerThreshold, shell = shell, buttonShape = buttonShape, extraKeys = extraKeys)
                                     }
                                 }
                                 "Advanced" -> {
@@ -330,7 +455,7 @@ fun ControllerApp(
                                     }
                                     SettingsGroup("About & compatibility") {
                                         SettingRow("DSU Manager pairing", "QR scanning saves the PC endpoint, starts the server and announces automatically until the PC subscribes. Windows Xbox output is still not verified.")
-                                        SettingRow("Protocol & limits", "DSU 1001 · digital triggers · no motion, rumble or external-gamepad forwarding")
+                                        SettingRow("Protocol & limits", "DSU 1001 · analog triggers · optional gyro/accel motion · no touchpad, rumble or external-gamepad forwarding")
                                         SettingRow("DSU Manager guide", "Official receiver documentation", onClick = { openLink("https://github.com/breeze2/dsu-manager-guides") }) { Text("Open", color = accent) }
                                         SettingRow("Protocol guide", "Public cemuhook specification", onClick = { openLink("https://v1993.github.io/cemuhook-protocol/") }) { Text("Open", color = accent) }
                                         SettingRow("CraftController", "${BuildConfig.VERSION_NAME} · Independent implementation. Thanks to breeze2 and the cemuhook contributors.")
@@ -370,10 +495,11 @@ fun ControllerApp(
                             onSelect = { selected = it },
                             onMove = { id, x, y -> draft = draft.map { if (it.id == id) it.copy(x = x, y = y) else it } },
                             onState = { state ->
+                                touchState = state
                                 if (haptics && (state.buttons - previousButtons[0]).isNotEmpty()) view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                                 previousButtons[0] = state.buttons
-                                server.input.set(if (status.running && inputFocused) state else ControllerState())
-                            }, diagonals = diagonals, stickyDpad = stickyDpad, floatingSticks = floatingSticks, opacity = opacity,
+                                server.input.set(if (status.running && inputFocused && page == "play") state.withMotion(motionSample) else ControllerState())
+                            }, diagonals = diagonals, stickyDpad = stickyDpad, floatingSticks = floatingSticks, opacity = opacity, triggerThreshold = triggerThreshold,
                             shell = shell, buttonShape = buttonShape, extraKeys = extraKeys)
                     }
                     if (page == "play") {

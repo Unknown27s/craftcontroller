@@ -8,11 +8,30 @@ enum class PadButton(val bank: Int, val mask: Int, val analogOffset: Int? = null
     R1(1, 8, 32), L1(1, 4, 33), R2(1, 2, 34), L2(1, 1, 35), HOME(2, 1),
 }
 
-/** Immutable snapshot; motion and touch packets are intentionally neutral in this prototype. */
+/**
+ * DSU motion values in wire units: accelerometer in g, gyroscope in deg/s
+ * as pitch/yaw/roll. All zero means a stationary controller.
+ */
+data class MotionSample(
+    val accelX: Float = 0f,
+    val accelY: Float = 0f,
+    val accelZ: Float = 0f,
+    val gyroPitch: Float = 0f,
+    val gyroYaw: Float = 0f,
+    val gyroRoll: Float = 0f,
+)
+
+/** Immutable snapshot. Triggers are 0f..1f analog pressure. */
 data class ControllerState(
     val buttons: Set<PadButton> = emptySet(),
     val leftX: Int = 128,
     val leftY: Int = 128,
     val rightX: Int = 128,
     val rightY: Int = 128,
-)
+    val leftTrigger: Float = 0f,
+    val rightTrigger: Float = 0f,
+    val motion: MotionSample = MotionSample(),
+) {
+    /** Copy with motion replaced; touch/buttons/triggers are preserved. */
+    fun withMotion(sample: MotionSample): ControllerState = copy(motion = sample)
+}

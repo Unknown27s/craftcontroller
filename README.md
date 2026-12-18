@@ -1,6 +1,6 @@
 # CraftController — Android Prototype
 
-**Version: 0.8.0-prototype · build 10 · Android 8.0+**
+**Version: 0.8.1-prototype · build 11 · Android 8.0+**
 
 [Download prereleases](https://github.com/Unknown27s/craftcontroller/releases) ·
 [Website](https://unknown27s.github.io/craftcontroller/)
@@ -54,7 +54,13 @@ No accounts, hosted backend, or dependency on the original developer's services.
 - App: **CraftController**, `io.github.unknown27s.dsucontroller` (retained for updates).
 - Independent JVM `core` module: DSU 1001 codec and coroutine-based UDP server.
 - One controller slot, D-pad, ABXY, shoulders/triggers, two sticks, stick-click
-  buttons, Share / Start / Home. Triggers currently report digital 0/255 pressure.
+  buttons, Share / Start / Home. LT/RT are analog: slide vertically on the
+  trigger (top = light, bottom = full) for 0-255 pressure, with a configurable
+  digital-activation depth.
+- Optional motion (Settings → Controls): accelerometer + gyroscope mapped to
+  DSU wire units with display-rotation handling, gyro bias calibration and
+  sensitivity; packets strictly increase their microsecond timestamp and the
+  send rate rises to 120/200/250 Hz while motion is on.
 - Dedicated gamepad, grouped Settings and Layout Studio screens.
 - Four built-in screen presets (Standard, Compact, Left-hand and Right-hand),
   plus one saved custom layout. Presets do not emulate different hardware protocols.
@@ -85,8 +91,10 @@ No accounts, hosted backend, or dependency on the original developer's services.
 - Full-screen play with a small Settings gear; server controls and QR scanning
   live in Settings. Xbox-style offset sticks, colored ABXY and an eight-way
   sliding D-pad. Local control feedback works even while the server is offline.
-- Motion, DSU touchpad data, rumble, multiple profiles, layout import/export,
+- DSU touchpad data, rumble, multiple profiles, layout import/export,
   main-button remapping/turbo, and background streaming are **not implemented**.
+  Motion axes/signs still need validation against Dolphin/Cemu motion bars on
+  a physical phone.
 
 No accounts, hosted services, analytics, copied app source, or proprietary assets.
 Project license remains undecided; no redistribution license is granted here.
@@ -120,11 +128,11 @@ Workflow: [Android APK and GitHub Release](https://github.com/Unknown27s/craftco
 - To publish: **Actions → Android APK and GitHub Release → Run workflow** on
   `main`, enable **publish**, and leave **run_checks** off for a package-only run.
 - Alternatively, push a tag matching the built version name, currently
-  `v0.8.0-prototype`. A mismatched tag fails instead of publishing the wrong version.
+  `v0.8.1-prototype`. A mismatched tag fails instead of publishing the wrong version.
 - Publishes a GitHub **prerelease** with a versioned APK, SHA-256 checksums and
   version metadata. Existing release assets are never overwritten automatically.
 - Before the next release, increase both `versionName` and `versionCode` in
-  `app/build.gradle.kts` (current: **0.8.0-prototype**, **10**).
+  `app/build.gradle.kts` (current: **0.8.1-prototype**, **11**).
 
 CI APKs use temporary debug signing keys. They may not update over the local APK
 or another CI run; uninstalling to resolve a signing conflict deletes saved app

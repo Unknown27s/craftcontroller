@@ -69,7 +69,7 @@ private fun controlSize(id: String): Size = when (id) {
     "LS", "RS" -> Size(152f, 152f)
     "Dpad" -> Size(132f, 132f)
     "L1", "R1" -> Size(110f, 44f)
-    "L2", "R2" -> Size(80f, 58f)
+    "L2", "R2" -> Size(88f, 72f)
     "Share", "Start" -> Size(48f, 48f)
     "Home" -> Size(58f, 58f)
     "L3", "R3" -> Size(52f, 42f)
@@ -103,6 +103,7 @@ fun Gamepad(
     stickyDpad: Boolean = true,
     floatingSticks: Boolean = false,
     opacity: Float = 1f,
+    triggerThreshold: Float = .5f,
     shell: ShellTheme = ShellTheme.MIDNIGHT,
     buttonShape: ButtonShape = ButtonShape.ROUND,
     extraKeys: Map<String, ExtraKeyConfig> = defaultExtraKeys(),
@@ -124,7 +125,7 @@ fun Gamepad(
     } }
     Canvas(modifier.onSizeChanged { dimensions = it }
         .semantics { contentDescription = if (editing) "Layout editor: drag a control to move it" else "Multitouch gamepad" }
-        .pointerInput(enabled, deadZone, dimensions, editing, diagonals, stickyDpad, floatingSticks, if (editing) null else layout, extraKeys) {
+        .pointerInput(enabled, deadZone, dimensions, editing, diagonals, stickyDpad, floatingSticks, if (editing) null else layout, extraKeys, triggerThreshold) {
             if (!enabled && !editing) { publish(ControllerState()); return@pointerInput }
             if (dimensions.width == 0 || dimensions.height == 0) return@pointerInput
             val g = ControlGeometry(dimensions.width.toFloat(), dimensions.height.toFloat())
@@ -137,6 +138,7 @@ fun Gamepad(
                 if (editing) return ControllerState()
                 val held = mutableSetOf<PadButton>()
                 var lx = 128; var ly = 128; var rx = 128; var ry = 128
+                var lt = 0f; var rt = 0f
                 for ((pointerId, id) in owners) {
                     val position = lastPositions[pointerId] ?: continue
                     val placement = latestLayout.firstOrNull { it.id == id } ?: continue
@@ -144,6 +146,13 @@ fun Gamepad(
                     val delta = position - (origins[id] ?: placement.center(g))
                     when (id) {
                         "Dpad" -> held.addAll(dpadButtons(delta.x, delta.y, 66f * g.unit * placement.scale, diagonals, stickyDpad))
+                        "L2", "R2" -> {
+                            // Slide vertically on the trigger: top is light, bottom is full pull.
+                            val zoneH = controlSize(id).height * placement.scale * g.unit * 2.2f
+                            val pressure = triggerPressure(position.y, placement.center(g).y, zoneH)
+                            if (id == "L2") lt = pressure else rt = pressure
+                            if (pressure >= triggerThreshold) definitions[id]?.button?.let(held::add)
+                        }
                         "LS", "RS" -> {
                             val travel = 43f * g.unit * placement.scale
                             val (x, y) = StickMath.encode(delta.x / travel, -delta.y / travel, deadZone)
@@ -165,7 +174,7 @@ fun Gamepad(
                     }
                 }
                 held.addAll(lockedButtons)
-                return ControllerState(held, lx, ly, rx, ry)
+                return ControllerState(held, lx, ly, rx, ry, leftTrigger = lt, rightTrigger = rt)
             }
             try {
                 awaitPointerEventScope {
@@ -305,6 +314,20 @@ fun Gamepad(
                     if (rectangular) {
                         drawRoundRect(fill, center - Offset(shape.width / 2, shape.height / 2), shape, CornerRadius(13 * u))
                         drawRoundRect(line, center - Offset(shape.width / 2, shape.height / 2), shape, CornerRadius(13 * u), style = Stroke((if (pressed) 2.5f else 1.2f) * u))
+                        if (placement.id == "L2" || placement.id == "R2") {
+                            val pressure = when {
+                                placement.id == "L2" && snapshot.leftTrigger > 0f -> snapshot.leftTrigger
+                                placement.id == "R2" && snapshot.rightTrigger > 0f -> snapshot.rightTrigger
+                                pressed -> 1f
+                                else -> 0f
+                            }
+                            if (pressure > 0f) {
+                                val fillH = (pressure * shape.height - 2f * u).coerceAtLeast(0f)
+                                if (fillH > 0f) drawRoundRect(ink.copy(alpha = .45f * alpha),
+                                    center + Offset(-shape.width / 2 + 3 * u, shape.height / 2 - fillH - 2f * u),
+                                    Size(shape.width - 6 * u, fillH), CornerRadius(10 * u))
+                            }
+                        }
                         if (placement.id.endsWith("2")) drawRoundRect(ink.copy(alpha = (if (pressed) 1f else .28f) * alpha),
                             center + Offset(-shape.width * .20f, shape.height * .30f), Size(shape.width * .4f, 3 * u), CornerRadius(2 * u))
                     } else {

@@ -34,6 +34,15 @@ class DsuServer internal constructor(private val codec: DsuCodec, private val so
     private val mutableStatus = MutableStateFlow(ServerStatus())
     val status = mutableStatus.asStateFlow()
     private val announcements = ConcurrentLinkedQueue<Announcement>()
+
+    /** Send cadence for controller-data packets. Raised while motion is on. */
+    @Volatile private var frameIntervalNs = FRAME_NS
+
+    /** Set the controller-data send rate (30-500 Hz). Safe to call anytime. */
+    fun setPacketRate(hz: Int) {
+        require(hz in 30..500) { "Packet rate must be between 30 and 500 Hz." }
+        frameIntervalNs = 1_000_000_000L / hz
+    }
     private var job: Job? = null
     @Volatile private var socket: DatagramSocket? = null
     @Volatile private var generation = 0
@@ -100,7 +109,7 @@ class DsuServer internal constructor(private val codec: DsuCodec, private val so
                 socket = local
             }
             local.bind(InetSocketAddress("0.0.0.0", port))
-            local.soTimeout = 4
+            local.soTimeout = 1
             val peers = linkedMapOf<InetSocketAddress, Peer>()
             val buffer = ByteArray(1025)
             var nextFrame = System.nanoTime()
@@ -180,9 +189,9 @@ class DsuServer internal constructor(private val codec: DsuCodec, private val so
                     }
                     // Advance the schedule instead of restarting it, otherwise the
                     // receive timeout is added to every frame (measured 52.4 Hz).
-                    nextFrame += FRAME_NS
+                    nextFrame += frameIntervalNs
                     // After a stall, resync instead of bursting to catch up.
-                    if (nextFrame < tick) nextFrame = tick + FRAME_NS
+                    if (nextFrame < tick) nextFrame = tick + frameIntervalNs
                 }
                 publish(token, ServerStatus(true, peers.size, "Listening on UDP $port", received, rejected, sendFailures, lastSendError))
             }
@@ -208,6 +217,6 @@ class DsuServer internal constructor(private val codec: DsuCodec, private val so
     companion object {
         const val MAX_PEERS = 8
         const val PEER_TIMEOUT_NS = 5_000_000_000L
-        const val FRAME_NS = 16_666_667L // Target ceiling ~60 Hz, not a measured delivery rate.
+        const val FRAME_NS = 16_666_667L // Default ceiling ~60 Hz; motion raises it via setPacketRate.
     }
 }
